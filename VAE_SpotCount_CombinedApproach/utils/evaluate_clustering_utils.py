@@ -761,172 +761,6 @@ def optimize_leiden_hyperparams(object, min_clusters=None, k_range=None, resolut
 
     return best_params
 
-#
-# def optimize_mofa_kmeans_hyperparams(
-#     obj,
-#     *,
-#     min_clusters=None,
-#     n_factors_range=(5, 20, 5),    # (start, end, step)
-#     n_clusters_range=(5, 20, 1),   # (start, end, step)
-#     likelihood="gaussian",
-#     gpu_mode=True,
-#     global_seed=137,
-# ):
-#     """
-#     Grid search for MOFA (1 view) + k-means on a single AnnData.
-#
-#     Parameters
-#     ----------
-#     obj : AnnData or MuData
-#         Single-modality AnnData to use as one MOFA view or multi-modality MuData.
-#     min_clusters : int or None
-#         Minimum number of clusters required to accept a solution.
-#     n_factors_range : (int, int, int)
-#         (start, end, step) for MOFA n_factors.
-#     n_clusters_range : (int, int, int)
-#         (start, end, step) for k-means n_clusters.
-#     likelihood : str
-#         MOFA likelihood for this modality ("gaussian" for your data).
-#     gpu_mode : bool
-#         Whether to ask MOFA to use GPU (falls back to CPU if unavailable).
-#     global_seed : int
-#         Random seed for both MOFA and k-means.
-#
-#     Returns
-#     -------
-#     best_params : dict or None
-#         {
-#           "n_factors": int,
-#           "n_clusters": int,
-#           "silhouette_score": float,
-#         }
-#         or None if nothing passed the min_clusters filter.
-#     """
-#     if not isinstance(obj, (sc.AnnData, mu.MuData)):
-#         raise TypeError("optimize_mofa_kmeans_hyperparams expects AnnData or MuData.")
-#
-#     # Make sure there are no NaNs in X
-#     if isinstance(obj, sc.AnnData):
-#         ad_copy = obj.copy()
-#         ad_copy.X = np.nan_to_num(ad_copy.X, nan=np.nanmean(ad_copy.X, axis=0))
-#         views = {"view": ad_copy}
-#
-#         # Compute max factors data supports (min of cells and features)
-#         max_factors = int(min(obj.n_vars, obj.n_obs))
-#
-#     elif isinstance(obj, mu.MuData):
-#         # Use all modalities as MOFA views
-#         views = {}
-#         for mod_key, mod_obj in obj.mod.items():
-#             mod_copy = mod_obj.copy()
-#             mod_copy.X = np.nan_to_num(mod_copy.X, nan=np.nanmean(mod_copy.X, axis=0))
-#             views[mod_key] = mod_copy
-#
-#         # Computing max factors the data supports (min of cells and features of all modalities)
-#         min_vars = min(mod_obj.n_vars for mod_obj in obj.mod.values())
-#         min_obs = min(mod_obj.n_obs for mod_obj in obj.mod.values())
-#         max_factors = int(min(min_vars, min_obs))
-#
-#     # Prebuild ranges
-#     n_factors_raw = list(range(n_factors_range[0],
-#                                n_factors_range[1] + 1,
-#                                n_factors_range[2]))
-#
-#     # keep only n_factors <= max_factors
-#     n_factors_list = [k for k in n_factors_raw if k <= max_factors]
-#
-#     if not n_factors_list:
-#         warnings.warn(
-#             f"All requested n_factors ({n_factors_raw}) exceed max_factors={max_factors}; "
-#             "no MOFA fits attempted.",
-#             UserWarning,
-#         )
-#         return None
-#
-#     n_clusters_list = list(range(n_clusters_range[0], n_clusters_range[1] + 1, n_clusters_range[2]))
-#
-#     best_score = -np.inf
-#     best_params = None
-#
-#     # for n_factors in n_factors_list:
-#     #     try:
-#     #         mtmp = mu.MuData(views)
-#     #
-#     #         # Fit MOFA
-#     #         mu.tl.mofa(
-#     #             mtmp,
-#     #             n_factors=n_factors,
-#     #             likelihoods=likelihood,
-#     #             gpu_mode=gpu_mode,
-#     #             seed=global_seed,
-#     #         )
-#     #
-#     #         # Extract latent factors
-#     #         F = mtmp.obsm["X_mofa"]
-#     #
-#     #         # Standardize factors before k-means
-#     #         F_std = StandardScaler().fit_transform(F)
-#
-#     for n_factors in n_factors_list:
-#         try:
-#             mtmp = mu.MuData(views)
-#
-#             # Unique outfile per process to avoid HDF5 lock clashes
-#             tmp_outfile = os.path.join(
-#                 tempfile.gettempdir(),
-#                 f"mofa_{os.getpid()}.hdf5",
-#             )
-#
-#             mu.tl.mofa(
-#                 mtmp,
-#                 n_factors=n_factors,
-#                 likelihoods=likelihood,
-#                 gpu_mode=gpu_mode,
-#                 seed=global_seed,
-#                 outfile=tmp_outfile,
-#                 save_interrupted=False,
-#                 save_data=False,
-#                 save_metadata=False,
-#                 save_parameters=False,
-#             )
-#
-#             F = mtmp.obsm["X_mofa"]
-#             F_std = StandardScaler().fit_transform(F)
-#
-#         except Exception as e:
-#             print(f"[MOFA] Error fitting n_factors={n_factors}: {e}")
-#             continue
-#
-#         for n_clusters in n_clusters_list:
-#             try:
-#                 km = KMeans(
-#                     n_clusters=n_clusters,
-#                     n_init=50,
-#                     random_state=global_seed,
-#                 )
-#                 labels = km.fit_predict(F_std)
-#
-#                 # Effective number of clusters (just in case)
-#                 n_eff = len(np.unique(labels))
-#                 if min_clusters is not None and n_eff <= min_clusters:
-#                     continue
-#
-#                 # Silhouette in MOFA space
-#                 sil = silhouette_score(F_std, labels)
-#
-#                 if sil > best_score:
-#                     best_score = sil
-#                     best_params = {
-#                         "n_factors": n_factors,
-#                         "n_clusters": n_clusters,
-#                         "silhouette_score": float(sil),
-#                     }
-#             except Exception as e:
-#                 print(f"[MOFA+kmeans] Error n_factors={n_factors}, n_clusters={n_clusters}: {e}")
-#                 continue
-#
-#     return best_params
-
 
 def optimize_mofa_kmeans_hyperparams(
     obj,
@@ -1007,17 +841,17 @@ def optimize_mofa_kmeans_hyperparams(
         return sum(np.sum(v) for v in var_dict.values())
 
 
-    # Make sure there are no NaNs in X
+    # Cleanup nans
     if isinstance(obj, sc.AnnData):
         ad_copy = obj.copy()
         ad_copy.X = np.nan_to_num(ad_copy.X, nan=np.nanmean(ad_copy.X, axis=0))
         views = {"view": ad_copy}
 
-        # Compute max factors data supports (min of cells and features)
+        # Compute max factors data supports (min of cells and features), for efficiencyy
         max_factors = int(min(obj.n_vars, obj.n_obs))
 
     elif isinstance(obj, mu.MuData):
-        # Use all modalities as MOFA views
+        # mods as views
         views = {}
         for mod_key, mod_obj in obj.mod.items():
             mod_copy = mod_obj.copy()
@@ -1376,16 +1210,16 @@ def rf_cv_hyperparam_sweep(
     overall_rows = []
     per_label_rows = []
 
-    # Fixed CV object
+    # CV object
     cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=global_seed)
 
-    # Hyperparameter grid
+    # Grid to search
     hyperparam_grid = list(product(n_estimators_list, max_depth_list, max_features_list))
 
-    for feat_name, adata in feature_space_dict.items():
-        print(f"Processing feature space: {feat_name}")
+    for feature_space_name, adata in feature_space_dict.items():
+        print(f"Processing feature space: {feature_space_name}")
 
-        # X: features, standardized once per feature space
+        # Standardize and clean up nans
         X = np.nan_to_num(adata.X, nan=np.nanmean(adata.X, axis=0))
         X_std = StandardScaler().fit_transform(X)
 
@@ -1393,7 +1227,6 @@ def rf_cv_hyperparam_sweep(
         splits = list(cv.split(X_std, y))
 
         for n_estimators, max_depth, max_features in hyperparam_grid:
-            # Initialize classifier with current hyperparams
             model = RandomForestClassifier(
                 n_estimators=n_estimators,
                 max_depth=max_depth,
@@ -1403,21 +1236,21 @@ def rf_cv_hyperparam_sweep(
                 n_jobs=-1,
             )
 
-            # Per-label storage for this (feat, hyperparam) combo
+            # Per label
             per_label_auc = {lbl: [] for lbl in label_names}
             per_label_bal = {lbl: [] for lbl in label_names}
 
-            # Overall macro metrics
+            # Overall
             auc_scores = []
             bal_scores = []
 
-            # CV loop
+            # CV
             for train_idx, test_idx in splits:
                 model.fit(X_std[train_idx], y[train_idx])
                 y_prob = model.predict_proba(X_std[test_idx])
                 y_pred = model.predict(X_std[test_idx])
 
-                # Overall multi-class metrics
+                # Overall metrics
                 auc_scores.append(
                     roc_auc_score(y[test_idx], y_prob, multi_class="ovr")
                 )
@@ -1436,9 +1269,9 @@ def rf_cv_hyperparam_sweep(
                             balanced_accuracy_score(label_mask, (y_pred == lbl))
                         )
 
-            # Store overall results for this hyperparam combo
+            # Store the data
             overall_rows.append({
-                "Feature Space": feat_name,
+                "Feature Space": feature_space_name,
                 "n_estimators": n_estimators,
                 "max_depth": max_depth,
                 "max_features": max_features,
@@ -1448,13 +1281,12 @@ def rf_cv_hyperparam_sweep(
                 "Balanced Accuracy Std Dev": np.std(bal_scores),
             })
 
-            # Store per-label averaged results for this combo
             for lbl in label_names:
                 lbl_auc_vals = per_label_auc[lbl]
                 lbl_bal_vals = per_label_bal[lbl]
 
                 per_label_rows.append({
-                    "Feature Space": feat_name,
+                    "Feature Space": feature_space_name,
                     "Label": lbl,
                     "n_estimators": n_estimators,
                     "max_depth": max_depth,
